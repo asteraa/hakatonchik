@@ -1,0 +1,110 @@
+
+
+services:
+  # OpenBao - хранилище секретов
+  openbao:
+    image: hashicorp/vault:1.15.2
+    container_name: keykeeper-openbao
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: "dev-token-123"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+      VAULT_LOG_LEVEL: "debug"
+    cap_add:
+      - IPC_LOCK
+    volumes:
+      - ./openbao-data:/vault/data
+    command: ["vault", "server", "-dev"]
+    networks:
+      - keykeeper-network
+
+  # PostgreSQL - база данных для метаданных
+  postgres:
+    image: postgres:15-alpine
+    container_name: keykeeper-postgres
+    environment:
+      POSTGRES_DB: keykeeper
+      POSTGRES_USER: keykeeper
+      POSTGRES_PASSWORD: keykeeper123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - keykeeper-network
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: keykeeper-backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://keykeeper:keykeeper123@postgres:5432/keykeeper
+      OPENBAO_URL: http://openbao:8200
+      OPENBAO_TOKEN: dev-token-123
+      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: 587
+      SMTP_USER: your-email@gmail.com
+      SMTP_PASSWORD: your-app-password
+    depends_on:
+      - postgres
+      - openbao
+    volumes:
+      - ./backend:/app
+    networks:
+      - keykeeper-network
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Redis для кэширования и WebSocket
+  redis:
+    image: redis:7-alpine
+    container_name: keykeeper-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - keykeeper-network
+
+  # Веб-портал
+  web-portal:
+    build:
+      context: ./web-portal
+      dockerfile: Dockerfile
+    container_name: keykeeper-web-portal
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - keykeeper-network
+
+  # Keycloak для аутентификации (опционально)
+  keycloak:
+    image: quay.io/keycloak/keycloak:22.0
+    container_name: keykeeper-keycloak
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin123
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keykeeper
+      KC_DB_USERNAME: keykeeper
+      KC_DB_PASSWORD: keykeeper123
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+    networks:
+      - keykeeper-network
+    command: start-dev
+
+volumes:
+  postgres_data:
+
+networks:
+  keykeeper-network:
+    driver: bridge
